@@ -28,9 +28,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp index.html Destroy-FX-0.3.0.html
-          if gh release view v0.3.0 >/dev/null 2>&1; then
-            gh release upload v0.3.0 Destroy-FX-0.3.0.html --clobber
+          cp index.html Destroy-FX-0.4.0.html
+          if gh release view v0.4.0 >/dev/null 2>&1; then
+            gh release upload v0.4.0 Destroy-FX-0.4.0.html --clobber
           else
-            gh release create v0.3.0 Destroy-FX-0.3.0.html --target "$GITHUB_SHA" --title "Destroy FX 0.3.0" --notes "400% time acceleration, separate liquid and particle sizing, random size controls, scene and zone zoom. Download the HTML and open it in a browser."
+            gh release create v0.4.0 Destroy-FX-0.4.0.html --target "$GITHUB_SHA" --title "Destroy FX 0.4.0" --notes "Multi-zone selective destruction, persistent selection, compatible project loading, 400% time acceleration and independent particle controls. Download the HTML and open it in a browser."
           fi
