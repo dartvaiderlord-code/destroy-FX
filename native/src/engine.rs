@@ -71,3 +71,37 @@ fn overlay(out:&mut RgbaImage,im:&RgbaImage,x:i32,y:i32,opacity:f32){for (xx,yy,
 fn draw_base(out:&mut RgbaImage,im:&RgbaImage){let(w,h)=out.dimensions();let k=(w as f32*0.72/im.width() as f32).min(h as f32*0.72/im.height() as f32);let im=image::imageops::resize(im,(im.width() as f32*k).round().max(1.) as u32,(im.height() as f32*k).round().max(1.) as u32,FilterType::Nearest);overlay(out,&im,((w-im.width())/2) as i32,((h-im.height())/2) as i32,1.)}
 pub fn export(p:&Project,format:&str,time:f32,progress:impl Fn(usize,usize)->bool)->Result<Vec<u8>>{let eng=Engine::new(p)?;if format=="png"{return png(&eng.frame(time))}let n=(p.duration()*p.fps as f32).ceil() as usize;if p.width as u64*p.height as u64*n as u64>32_000_000{return Err("Уменьшите разрешение, FPS или длительность".into())}if format=="gif"{let mut buf=Vec::new();{let mut enc=gif::Encoder::new(&mut buf,p.width as u16,p.height as u16,&[]).map_err(err)?;if p.looped{enc.set_repeat(gif::Repeat::Infinite).map_err(err)?;}for i in 0..n{if !progress(i,n){return Err("Экспорт отменён".into())}let mut rgba=eng.frame(i as f32/p.fps as f32).into_raw();let mut f=gif::Frame::from_rgba_speed(p.width as u16,p.height as u16,&mut rgba,10);f.delay=(((i+1)*100+p.fps as usize/2)/p.fps as usize-(i*100+p.fps as usize/2)/p.fps as usize).max(2) as u16;f.dispose=gif::DisposalMethod::Background;enc.write_frame(&f).map_err(err)?;}}Ok(buf)}else{let cols=6.min(n) as u32;let rows=(n as u32+cols-1)/cols;if rows*p.height>8192||cols*p.width>8192{return Err("Атлас слишком большой".into())}let mut out=RgbaImage::new(cols*p.width,rows*p.height);for i in 0..n{if !progress(i,n){return Err("Экспорт отменён".into())}overlay(&mut out,&eng.frame(i as f32/p.fps as f32),(i as u32%cols*p.width) as i32,(i as u32/cols*p.height) as i32,1.)}png(&out)}}
 #[cfg(test)]mod tests{use super::*;#[test]fn render_and_export(){let mut p=Project::demo();p.width=96;p.height=64;p.fps=6;p.layers[0].params.duration=1.;let e=Engine::new(&p).unwrap();assert_ne!(e.frame(0.),e.frame(0.5));p.layers[0].sprite=false;let e=Engine::new(&p).unwrap();assert!(e.frame(0.).pixels().all(|x|x[3]==0));assert!(e.frame(0.5).pixels().any(|x|x[3]>0));let b=export(&p,"gif",0.,|_,_|true).unwrap();assert_eq!(&b[..6],b"GIF89a");assert_eq!(&export(&p,"png",0.,|_,_|true).unwrap()[..8],b"\x89PNG\r\n\x1a\n");assert!(export(&p,"gif",0.,|_,_|false).is_err());}#[test]fn project_roundtrip(){let mut p=Project::demo();let mut l=p.layers[0].clone();l.own=Some(p.source.clone());l.sprite=false;p.layers.push(l);let q:Project=serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();assert!(q.validate().is_ok());assert!(!q.layers[1].sprite);assert!(q.layers[1].own.is_some());}}
+
+#[cfg(test)]
+mod stage_two_tests {
+ use super::*;
+ #[test]
+ fn irregular_cells_and_mask_are_deterministic() {
+  let mut p=Project::demo();p.width=128;p.height=96;
+  let a=Engine::new(&p).unwrap();let b=Engine::new(&p).unwrap();
+  assert_eq!(a.frame(0.45),b.frame(0.45));
+  assert!(a.layers[0].frags.iter().any(|f|f.damaged));
+  p.layers[0].params.mask_mode=1;p.layers[0].params.mask_density=0.;
+  let masked=Engine::new(&p).unwrap();
+  assert!(masked.layers[0].frags.iter().all(|f|!f.damaged));
+  assert!(masked.layers[0].particles.is_empty());
+  assert_ne!(masked.frame(0.),masked.frame(0.45));
+  p.layers[0].params.mask_density=1.;
+  let full=Engine::new(&p).unwrap();
+  assert_eq!(a.frame(0.45),full.frame(0.45));
+ }
+ #[test]
+ fn selected_zones_and_color_order() {
+  let mut p=Project::demo();p.width=128;p.height=96;
+  p.layers[0].targets=[false;9];p.layers[0].targets[1]=true;
+  let a=Engine::new(&p).unwrap();
+  assert!(a.layers[0].frags.iter().any(|f|f.damaged));
+  assert!(a.layers[0].frags.iter().any(|f|!f.damaged));
+  let mut color=Layer::new(Kind::Chroma);color.params.hue=70.;color.params.scheme=7;
+  p.layers.insert(0,color);
+  let before=Engine::new(&p).unwrap().frame(0.4);
+  p.layers.swap(0,1);
+  let after=Engine::new(&p).unwrap().frame(0.4);
+  assert_ne!(before,after);
+ }
+}
