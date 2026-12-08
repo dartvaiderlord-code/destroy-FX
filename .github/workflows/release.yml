@@ -28,9 +28,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp index.html Destroy-FX-0.4.1.html
-          if gh release view v0.4.1 >/dev/null 2>&1; then
-            gh release upload v0.4.1 Destroy-FX-0.4.1.html --clobber
+          cp index.html Destroy-FX-0.5.0.html
+          if gh release view v0.5.0 >/dev/null 2>&1; then
+            gh release upload v0.5.0 Destroy-FX-0.5.0.html --clobber
           else
-            gh release create v0.4.1 Destroy-FX-0.4.1.html --target "$GITHUB_SHA" --title "Destroy FX 0.4.1" --notes "Unselected zones now move as rigid bodies without fragmentation. Existing zoom controls are unchanged. Download the HTML and open it in a browser."
+            gh release create v0.5.0 Destroy-FX-0.5.0.html --target "$GITHUB_SHA" --title "Destroy FX 0.5.0" --notes "Configurable particle disappearance and reusable local preset library with JSON import/export. Existing physics and editor controls retained. Download the HTML and open it in a browser."
           fi
