@@ -1,0 +1,36 @@
+name: Test and release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: destroy-fx-release
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax check
+        run: node -e "new Function(require('fs').readFileSync('index.html','utf8').split('<script>')[1].split('</script>')[0])"
+      - name: Install browser test dependencies
+        run: |
+          npm install --no-save playwright@1.51.1
+          npx playwright install --with-deps chromium
+      - name: Browser smoke tests
+        run: node tests/smoke.cjs
+      - name: Publish tested build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp index.html Destroy-FX-0.1.0.html
+          if gh release view v0.1.0 >/dev/null 2>&1; then
+            gh release upload v0.1.0 Destroy-FX-0.1.0.html --clobber
+          else
+            gh release create v0.1.0 Destroy-FX-0.1.0.html --target "$GITHUB_SHA" --title "Destroy FX 0.1.0" --notes "Autonomous pixel-art destruction editor. Download the HTML and open it in a browser."
+          fi
