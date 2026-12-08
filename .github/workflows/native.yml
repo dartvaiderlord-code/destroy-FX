@@ -1,0 +1,86 @@
+name: Native Windows and Android alpha
+on:
+  push:
+    branches: [native]
+    paths:
+      - native/**
+      - .github/workflows/native.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: destroy-fx-native
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - name: Test engine
+        working-directory: native
+        run: cargo test --lib
+      - name: Build Windows x64
+        working-directory: native
+        run: cargo build --release --bin DestroyFX
+      - name: Upload Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: native/target/release/DestroyFX.exe
+          if-no-files-found: error
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Install Android SDK and NDK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          cargo install cargo-ndk --locked
+      - name: Compile Rust library for ARM64
+        working-directory: native
+        run: cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release --lib
+      - name: Build signed debug APK
+        working-directory: native
+        run: gradle -p android :app:assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: native/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+  publish:
+    needs: [windows, android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Publish alpha prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv dist/windows/DestroyFX.exe Destroy-FX-Native-Windows-x64.exe
+          mv dist/android/app-debug.apk Destroy-FX-Native-Android-arm64.apk
+          if gh release view v0.1.0-native --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v0.1.0-native Destroy-FX-Native-Windows-x64.exe Destroy-FX-Native-Android-arm64.apk --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create v0.1.0-native Destroy-FX-Native-Windows-x64.exe Destroy-FX-Native-Android-arm64.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Destroy FX Native 0.1.0 alpha" --notes "First native Rust alpha: Windows x64 and Android ARM64, no WebView. Approximate rendering; not yet feature-identical to the HTML editor. Android APK uses debug signing."
+          fi
