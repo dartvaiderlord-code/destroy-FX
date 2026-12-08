@@ -54,6 +54,26 @@ const {pathToFileURL}=require('node:url');
  const [download]=await Promise.all([page.waitForEvent('download'),page.click('#png')]);assert.equal(download.suggestedFilename(),'destroy-layers-frame.png');assert.equal(await download.failure(),null);
  await page.evaluate(()=>{for(const l of layersLab.layers)l.enabled=false;});
  const [atlas]=await Promise.all([page.waitForEvent('download'),page.click('#atlas')]);assert.equal(atlas.suggestedFilename(),'destroy-layers-6x2.png');assert.equal(await atlas.failure(),null);
+ // Export a moving multi-layer composition, not the current preview only.
+ await page.evaluate(()=>{
+  const [fx,destroy]=layersLab.layers;
+  fx.enabled=true;destroy.enabled=true;fx.flags.sprite=true;destroy.flags.sprite=false;destroy.flags.particles=true;
+  fx.api.restore({...fx.api.state(),settings:{...fx.api.state().settings,duration:2}});
+  destroy.api.restore({...destroy.api.state(),settings:{...destroy.api.state().settings,duration:2,waitBefore:0,fire:1,shock:1}});
+  document.getElementById('width').value=96;document.getElementById('height').value=64;document.getElementById('fps').value=6;
+  document.getElementById('gifBg').value='transparent';document.getElementById('loop').checked=true;
+ });
+ const [gif]=await Promise.all([page.waitForEvent('download'),page.click('#gif')]);
+ assert.equal(gif.suggestedFilename(),'destroy-layers.gif');assert.equal(await gif.failure(),null);
+ const buf=require('node:fs').readFileSync(await gif.path());
+ assert.equal(buf.subarray(0,6).toString(),'GIF89a');assert.equal(buf.readUInt16LE(6),96);assert.equal(buf.readUInt16LE(8),64);assert.equal(buf[buf.length-1],0x3b);
+ assert.ok(buf.includes(Buffer.from('NETSCAPE2.0')));
+ let offset=13+3*(1<<((buf[10]&7)+1)),frames=0,delays=0,gce=0,compressed=[];
+ const blocks=()=>{const parts=[];while(offset<buf.length){const n=buf[offset++];if(!n)break;parts.push(buf.subarray(offset,offset+n));offset+=n;}return Buffer.concat(parts);};
+ while(offset<buf.length){const tag=buf[offset++];if(tag===0x3b)break;if(tag===0x21){const type=buf[offset++];if(type===0xf9){assert.equal(buf[offset],4);gce=buf[offset+1];delays+=buf.readUInt16LE(offset+2);offset+=6;}else blocks();}else if(tag===0x2c){const packed=buf[offset+8];offset+=9;if(packed&128)offset+=3*(1<<((packed&7)+1));assert.equal(buf[offset++],8);compressed.push(blocks());assert.ok(gce&1);frames++;}else throw Error('Invalid GIF block '+tag);}
+ assert.equal(frames,12);assert.equal(delays,200);assert.ok(compressed.some(b=>!b.equals(compressed[0])),'animation frames must differ');
+ const decoded=await page.evaluate(async data=>{const im=new Image();im.src='data:image/gif;base64,'+data;await im.decode();return [im.naturalWidth,im.naturalHeight];},buf.toString('base64'));
+ assert.deepEqual(decoded,[96,64]);
  assert.deepEqual(errors,[]);
  console.log('PASS: embedded editors, independent bypass, adjustment order, duplicate, project, PNG and atlas');
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exit(1)});
