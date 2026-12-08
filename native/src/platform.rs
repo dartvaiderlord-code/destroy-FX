@@ -2,7 +2,7 @@ pub enum Event { Loaded(i32,Vec<u8>), Status(String) }
 #[cfg(not(target_os="android"))]
 mod imp {
  use super::Event;
- pub fn open(kind:i32)->Result<Option<Event>,String>{let dialog=rfd::FileDialog::new();let dialog=if kind==-2{dialog.add_filter("Проект", &["json"])}else{dialog.add_filter("Изображения",&["png","jpg","jpeg","webp","gif"])};if let Some(path)=dialog.pick_file(){let n=std::fs::metadata(&path).map_err(|e|e.to_string())?.len();if n>24_000_000{return Err("Файл слишком большой".into())}Ok(Some(Event::Loaded(kind,std::fs::read(path).map_err(|e|e.to_string())?)))}else{Ok(None)}}
+ pub fn open(kind:i32)->Result<Option<Event>,String>{let dialog=rfd::FileDialog::new();let dialog=if kind==-2||kind==-3{dialog.add_filter("Проект", &["json"])}else{dialog.add_filter("Изображения",&["png","jpg","jpeg","webp","gif"])};if let Some(path)=dialog.pick_file(){let n=std::fs::metadata(&path).map_err(|e|e.to_string())?.len();if n>24_000_000{return Err("Файл слишком большой".into())}Ok(Some(Event::Loaded(kind,std::fs::read(path).map_err(|e|e.to_string())?)))}else{Ok(None)}}
  pub fn save(name:&str,mime:&str,data:Vec<u8>)->Result<(),String>{let ext=match mime{"image/gif"=>"gif","application/json"=>"json",_=>"png"};if let Some(path)=rfd::FileDialog::new().set_file_name(name).add_filter(ext,&[ext]).save_file(){std::fs::write(path,data).map_err(|e|e.to_string())?;}Ok(())}
  pub fn poll()->Option<Event>{None}
 }
