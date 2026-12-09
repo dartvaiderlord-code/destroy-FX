@@ -14,6 +14,9 @@ mod imp {
  use std::sync::{Mutex,OnceLock};
  static APP:OnceLock<AndroidApp>=OnceLock::new();
  static QUEUE:Mutex<Vec<Event>>=Mutex::new(Vec::new());
+ static REPAINT:OnceLock<eframe::egui::Context>=OnceLock::new();
+ pub fn set_repaint(ctx:eframe::egui::Context){let _=REPAINT.set(ctx);}
+ fn wake(){if let Some(ctx)=REPAINT.get(){ctx.request_repaint();}}
  pub fn init(app:AndroidApp){let _=APP.set(app);}
  fn with_activity<T>(f:impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>)->jni::errors::Result<T>)->Result<T,String>{
   let app=APP.get().ok_or("Android activity not ready")?;
@@ -27,7 +30,7 @@ mod imp {
  pub fn open(kind:i32)->Result<Option<Event>,String>{with_activity(|env,a|{env.call_method(a,"pickFile","(I)V",&[JValue::Int(kind)])?;Ok(())})?;Ok(None)}
  pub fn save(name:&str,mime:&str,data:Vec<u8>)->Result<(),String>{with_activity(|env,a|{let name=JObject::from(env.new_string(name)?);let mime=JObject::from(env.new_string(mime)?);let bytes=JObject::from(env.byte_array_from_slice(&data)?);env.call_method(a,"saveFile","(Ljava/lang/String;Ljava/lang/String;[B)V",&[JValue::Object(&name),JValue::Object(&mime),JValue::Object(&bytes)])?;Ok(())})}
  pub fn poll()->Option<Event>{let mut q=QUEUE.lock().ok()?;if q.is_empty(){None}else{Some(q.remove(0))}}
- #[no_mangle]pub extern "system" fn Java_org_destroyfx_nativeapp_MainActivity_nativeLoaded(env:JNIEnv,_:JClass,kind:i32,bytes:JByteArray){if let Ok(bytes)=env.convert_byte_array(bytes){if let Ok(mut q)=QUEUE.lock(){q.push(Event::Loaded(kind,bytes));}}}
- #[no_mangle]pub extern "system" fn Java_org_destroyfx_nativeapp_MainActivity_nativeStatus(mut env:JNIEnv,_:JClass,msg:JString){if let Ok(msg)=env.get_string(&msg){if let Ok(mut q)=QUEUE.lock(){q.push(Event::Status(msg.into()));}}}
+ #[no_mangle]pub extern "system" fn Java_org_destroyfx_nativeapp_MainActivity_nativeLoaded(env:JNIEnv,_:JClass,kind:i32,bytes:JByteArray){if let Ok(bytes)=env.convert_byte_array(bytes){if let Ok(mut q)=QUEUE.lock(){q.push(Event::Loaded(kind,bytes));wake();}}}
+ #[no_mangle]pub extern "system" fn Java_org_destroyfx_nativeapp_MainActivity_nativeStatus(mut env:JNIEnv,_:JClass,msg:JString){if let Ok(msg)=env.get_string(&msg){if let Ok(mut q)=QUEUE.lock(){q.push(Event::Status(msg.into()));wake();}}}
 }
 pub use imp::*;
