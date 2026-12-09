@@ -10,6 +10,73 @@ enum Page { Scene, Layers, Settings, Export }
 const AMBER:Color32=Color32::from_rgb(255,185,88);
 fn card(ui:&mut egui::Ui,selected:bool,add:impl FnOnce(&mut egui::Ui)){let dark=ui.visuals().dark_mode;let fill=if dark{Color32::from_rgb(35,38,44)}else{Color32::from_rgb(250,250,252)};let stroke=if selected{if dark{AMBER}else{Color32::from_rgb(165,100,24)}}else{ui.visuals().widgets.noninteractive.bg_stroke.color};egui::Frame::new().fill(fill).stroke(egui::Stroke::new(1.,stroke)).corner_radius(10).inner_margin(10).show(ui,add);}
 fn apply_theme(ctx:&egui::Context,dark:bool){let mut v=if dark{egui::Visuals::dark()}else{egui::Visuals::light()};if dark{v.panel_fill=Color32::from_rgb(24,26,31);v.window_fill=Color32::from_rgb(31,34,40);v.extreme_bg_color=Color32::from_rgb(17,19,23);v.faint_bg_color=Color32::from_rgb(35,38,44);v.widgets.inactive.bg_fill=Color32::from_rgb(45,49,56);v.widgets.hovered.bg_fill=Color32::from_rgb(60,64,71);v.widgets.active.bg_fill=Color32::from_rgb(74,67,53);v.override_text_color=Some(Color32::from_rgb(235,238,244));v.widgets.inactive.fg_stroke=egui::Stroke::new(1.,Color32::from_rgb(218,224,234));v.widgets.hovered.fg_stroke=egui::Stroke::new(1.,Color32::WHITE);v.widgets.noninteractive.fg_stroke=egui::Stroke::new(1.,Color32::from_rgb(192,202,215));v.widgets.noninteractive.bg_stroke=egui::Stroke::new(1.,Color32::from_rgb(57,61,69));v.selection.bg_fill=Color32::from_rgb(102,74,40);v.selection.stroke=egui::Stroke::new(1.,AMBER);}else{v.panel_fill=Color32::from_rgb(242,243,246);v.window_fill=Color32::WHITE;v.selection.bg_fill=Color32::from_rgb(242,216,180);v.selection.stroke=egui::Stroke::new(1.,Color32::from_rgb(150,90,20));}ctx.set_visuals(v);let mut style=(*ctx.style()).clone();style.spacing.item_spacing=egui::vec2(6.,6.);style.spacing.interact_size.y=if cfg!(target_os="android"){34.}else{30.};style.spacing.button_padding=egui::vec2(9.,4.);style.spacing.slider_width=150.;style.text_styles.insert(egui::TextStyle::Body,egui::FontId::proportional(14.));style.text_styles.insert(egui::TextStyle::Button,egui::FontId::proportional(14.));style.text_styles.insert(egui::TextStyle::Heading,egui::FontId::proportional(21.));ctx.set_style(style);}
+
+#[derive(Clone,Copy,Default)]
+struct SliderGesture { start:Option<egui::Pos2>, value:f64, width:f32, mode:u8 }
+impl SliderGesture {
+ fn direction(dx:f32,dy:f32)->u8{
+  // Lock the gesture once. Vertical gestures never become slider drags.
+  if dy.abs()>=9.&&dy.abs()>=dx.abs()*0.8{2}
+  else if dx.abs()>=12.&&dx.abs()>dy.abs()*1.5{1}
+  else{0}
+ }
+ fn advance(&mut self,pos:egui::Pos2)->Option<f64>{
+  let start=self.start?;let dx=pos.x-start.x;let dy=pos.y-start.y;
+  if self.mode==0{self.mode=Self::direction(dx,dy);}
+  if self.mode==1{Some(dx as f64/self.width.max(1.) as f64)}else{None}
+ }
+}
+// On Android the track is hover-only: ScrollArea receives vertical drags.
+// We read pointer movement ourselves, without claiming a click or changing a
+// number on touch-down. The desktop keeps its native egui slider behavior.
+fn safe_slider<T:egui::emath::Numeric>(ui:&mut egui::Ui,id:impl std::hash::Hash,value:&mut T,range:std::ops::RangeInclusive<T>)->bool{
+ if !cfg!(target_os="android"){return ui.add(egui::Slider::new(value,range)).changed()}
+ let lo=range.start().to_f64();let hi=range.end().to_f64();
+ let span=(hi-lo).max(f64::EPSILON);let before=value.to_f64();
+ let id=ui.make_persistent_id(id);
+ let mut g=ui.ctx().data_mut(|d|d.get_temp::<SliderGesture>(id).unwrap_or_default());
+ let (rect,_)=ui.allocate_exact_size(egui::vec2(ui.available_width().max(40.),34.),egui::Sense::hover());
+ let track=egui::Rect::from_min_max(egui::pos2(rect.left()+12.,rect.center().y-3.),egui::pos2((rect.right()-12.).max(rect.left()+13.),rect.center().y+3.));
+ let (pressed,down,pos)=ui.input(|i|(i.pointer.primary_pressed(),i.pointer.primary_down(),i.pointer.interact_pos()));
+ if pressed{
+  g=SliderGesture::default();
+  if let Some(pos)=pos{if rect.contains(pos)&&ui.clip_rect().contains(pos){g=SliderGesture{start:Some(pos),value:before,width:track.width(),mode:0};}}
+ }
+ if down{if let Some(pos)=pos{if let Some(delta)=g.advance(pos){*value=T::from_f64((g.value+delta*span).clamp(lo,hi));}}}else{g=SliderGesture::default();}
+ ui.ctx().data_mut(|d|d.insert_temp(id,g));
+ let f=((value.to_f64()-lo)/span).clamp(0.,1.) as f32;
+ let knob=egui::pos2(track.left()+track.width()*f,track.center().y);
+ let painter=ui.painter();
+ painter.rect_filled(track,3.,ui.visuals().widgets.inactive.bg_fill);
+ painter.rect_filled(egui::Rect::from_min_max(track.min,egui::pos2(knob.x,track.max.y)),3.,AMBER);
+ painter.circle_filled(knob,8.,AMBER);
+ ui.horizontal(|ui|{
+  let mut step=span/100.;
+  if T::INTEGRAL{step=step.round().max(1.);}
+  if ui.button("−").clicked(){*value=T::from_f64((value.to_f64()-step).clamp(lo,hi));}
+  let label=if T::INTEGRAL{format!("{:.0}",value.to_f64())}else{format!("{:.2}",value.to_f64())};
+  ui.label(egui::RichText::new(label).monospace());
+  if ui.button("+").clicked(){*value=T::from_f64((value.to_f64()+step).clamp(lo,hi));}
+ });
+ value.to_f64()!=before
+}
+#[cfg(test)]mod slider_tests{
+ use super::*;
+ #[test]fn tap_and_vertical_scroll_never_change_value(){
+  let mut g=SliderGesture{start:Some(egui::pos2(0.,0.)),value:50.,width:100.,mode:0};
+  assert_eq!(g.advance(egui::pos2(2.,2.)),None);
+  assert_eq!(g.advance(egui::pos2(4.,15.)),None);
+  assert_eq!(g.mode,2);
+  assert_eq!(g.advance(egui::pos2(80.,16.)),None);
+ }
+ #[test]fn horizontal_drag_locks_only_after_threshold(){
+  let mut g=SliderGesture{start:Some(egui::pos2(0.,0.)),value:50.,width:100.,mode:0};
+  assert_eq!(g.advance(egui::pos2(5.,1.)),None);
+  assert_eq!(g.advance(egui::pos2(20.,2.)),Some(0.2));
+  assert_eq!(g.advance(egui::pos2(30.,25.)),Some(0.3));
+ }
+}
+
 pub struct Editor{page:Page,dark:bool,zoom:f32,checker:bool,project:Project,engine:Option<Engine>,preview:image::RgbaImage,scratch:image::RgbaImage,rebuild_at:Instant,rendered_at:Instant,preview_fps:u32,texture:Option<TextureHandle>,selected:usize,time:f32,playing:bool,last:Instant,dirty:bool,rebuild:bool,new_kind:Kind,status:String,preset_name:String,presets:Vec<UserPreset>,job:Option<ExportJob>,zone:usize,brush:u32,mask_texture:Option<TextureHandle>,mask_dirty:bool}
 impl Editor{
  pub fn new(cc:&eframe::CreationContext<'_>)->Self{#[cfg(target_os="android")]platform::set_repaint(cc.egui_ctx.clone());apply_theme(&cc.egui_ctx,true);Self{page:Page::Scene,dark:true,zoom:1.,checker:true,project:Project::demo(),engine:None,preview:image::RgbaImage::new(0,0),scratch:image::RgbaImage::new(0,0),rebuild_at:Instant::now(),rendered_at:Instant::now(),preview_fps:30,texture:None,selected:0,time:0.,playing:false,last:Instant::now(),dirty:true,rebuild:true,new_kind:Kind::Destroy,status:"Готово".into(),preset_name:String::new(),presets:Vec::new(),job:None,zone:1,brush:3,mask_texture:None,mask_dirty:true}}
@@ -50,7 +117,7 @@ impl Editor{
    ui.label(egui::RichText::new(format!("{:.2} / {:.2} с",self.time,end)).monospace());
   });
   ui.spacing_mut().slider_width=(ui.available_width()-12.).max(60.);
-  if ui.add(egui::Slider::new(&mut self.time,0.0..=end).show_value(false)).changed(){self.playing=false;self.dirty=true;}
+  if safe_slider(ui,"timeline",&mut self.time,0.0..=end){self.playing=false;self.dirty=true;}
   ui.horizontal(|ui|{ui.small("0 с");ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{ui.small(format!("{:.1} с",end));});});
  }
  fn scene(&mut self,ui:&mut egui::Ui,wide:bool){
@@ -126,11 +193,11 @@ impl Editor{
  }
  fn settings(&mut self,ui:&mut egui::Ui){let i=self.selected;ui.heading("Настройки");if i>=self.project.layers.len(){ui.label("Выберите или добавьте слой.");return}ui.label(egui::RichText::new(&self.project.layers[i].name).strong());ui.horizontal_wrapped(|ui|{if ui.button("Другой спрайт").clicked(){self.open(i as i32)}if ui.button("Общий спрайт").clicked(){self.project.layers[i].own=None;self.changed();}ui.label(if self.project.layers[i].own.is_some(){"Собственное изображение"}else{"Общее изображение"});});
  let mut change=false;let mut save=false;let mut chosen=None;let l=&mut self.project.layers[i];ui.label("Название слоя");let _=ui.add_sized([ui.available_width(),30.],egui::TextEdit::singleline(&mut l.name));let kind=l.kind;let names:&[&str]=if kind==Kind::Chroma{&SCHEMES}else{&PRESETS};egui::ComboBox::from_id_salt("builtin_preset").selected_text("Встроенные пресеты").width(ui.available_width().min(300.)).show_ui(ui,|ui|{for (j,n) in names.iter().enumerate(){if ui.button(*n).clicked(){l.apply_preset(j);change=true;}}});egui::ComboBox::from_id_salt("user_preset").selected_text("Мои пресеты").show_ui(ui,|ui|{for (j,p) in self.presets.iter().enumerate(){if p.kind==kind&&ui.button(&p.name).clicked(){chosen=Some(j);}}});if let Some(j)=chosen{l.params=self.presets[j].params.clone();l.targets=self.presets[j].targets;change=true;}ui.horizontal_wrapped(|ui|{ui.text_edit_singleline(&mut self.preset_name);if ui.button("Сохранить пресет").clicked(){save=true;}});if save&&!self.preset_name.trim().is_empty(){let name=self.preset_name.trim().to_owned();if let Some(p)=self.presets.iter_mut().find(|p|p.name==name&&p.kind==kind){p.params=l.params.clone();p.targets=l.targets;}else if self.presets.len()<100{self.presets.push(UserPreset{name,kind,params:l.params.clone(),targets:l.targets});}self.status="Пресет сохранён в библиотеке сессии".into();}
- change|=ui.add(egui::Slider::new(&mut l.opacity,0.0..=1.0).text("Непрозрачность")).changed();let p=&mut l.params;
- macro_rules! s{($ui:ident,$field:ident,$range:expr,$name:expr)=>{{ $ui.label(egui::RichText::new($name).small());$ui.spacing_mut().slider_width=($ui.available_width()-65.).max(45.);change|=$ui.add(egui::Slider::new(&mut p.$field,$range)).changed();}};}
+ ui.label("Непрозрачность");change|=safe_slider(ui,("opacity",i),&mut l.opacity,0.0..=1.0);let p=&mut l.params;
+ macro_rules! s{($ui:ident,$field:ident,$range:expr,$name:expr)=>{{ $ui.label(egui::RichText::new($name).small());$ui.spacing_mut().slider_width=($ui.available_width()-65.).max(45.);change|=safe_slider($ui,(stringify!($field),i),&mut p.$field,$range);}};}
  s!(ui,scale,0.25..=2.0,"Масштаб");s!(ui,pixel,1..=16,"Пиксельный блок");
  if kind==Kind::Chroma{s!(ui,hue,0.0..=359.0,"Тон");s!(ui,saturation,0.0..=2.0,"Насыщенность");s!(ui,strength,0.0..=1.0,"Сила перекраски");}else{
- ui.collapsing("Физика и время",|ui|{s!(ui,duration,0.5..=12.0,"Длительность, с");s!(ui,delay,0.0..=10.0,"Отсрочка, с");s!(ui,speed,0.2..=4.0,"Скорость ×");s!(ui,power,10.0..=300.0,"Импульс");s!(ui,gravity,0.0..=400.0,"Гравитация");s!(ui,spin,0.0..=25.0,"Вращение");s!(ui,bounce,0.0..=1.0,"Отскок");s!(ui,drag,0.0..=2.0,"Сопротивление");s!(ui,chunks,1..=240,"Фрагменты");s!(ui,seed,1..=999999,"Seed");change|=ui.add(egui::Slider::new(&mut p.origin[0],0.0..=1.0).text("Центр X")).changed();change|=ui.add(egui::Slider::new(&mut p.origin[1],0.0..=1.0).text("Центр Y")).changed();});
+ ui.collapsing("Физика и время",|ui|{s!(ui,duration,0.5..=12.0,"Длительность, с");s!(ui,delay,0.0..=10.0,"Отсрочка, с");s!(ui,speed,0.2..=4.0,"Скорость ×");s!(ui,power,10.0..=300.0,"Импульс");s!(ui,gravity,0.0..=400.0,"Гравитация");s!(ui,spin,0.0..=25.0,"Вращение");s!(ui,bounce,0.0..=1.0,"Отскок");s!(ui,drag,0.0..=2.0,"Сопротивление");s!(ui,chunks,1..=240,"Фрагменты");s!(ui,seed,1..=999999,"Seed");ui.label("Центр X");change|=safe_slider(ui,("origin_x",i),&mut p.origin[0],0.0..=1.0);ui.label("Центр Y");change|=safe_slider(ui,("origin_y",i),&mut p.origin[1],0.0..=1.0);});
  ui.collapsing("Частицы и эффекты",|ui|{s!(ui,particles,0..=1000,"Частицы");s!(ui,particle_size,0.5..=10.0,"Размер частиц");s!(ui,random_size,0.0..=1.0,"Разброс размера");s!(ui,disappear,0.0..=100.0,"Исчезновение, %");s!(ui,liquid,0..=1000,"Жидкость");s!(ui,liquid_size,0.5..=10.0,"Размер капель");s!(ui,liquid_random,0.0..=1.0,"Разброс размера капель");s!(ui,shock,0.0..=2.0,"Ударная волна");s!(ui,flow,0..=200,"Количество струй");s!(ui,stream_width,0.5..=8.0,"Толщина струй");s!(ui,stream_speed,10.0..=180.0,"Скорость струй");s!(ui,stream_duration,0.0..=8.0,"Длительность истечения, с");s!(ui,fire,0..=500,"Искры");s!(ui,smoke,0..=500,"Дым");let mut col=Color32::from_rgb(p.color[0],p.color[1],p.color[2]);if ui.color_edit_button_srgba(&mut col).changed(){p.color=[col.r(),col.g(),col.b()];change=true;}});
  ui.collapsing("Края и маска разрушения",|ui|{s!(ui,edge_noise,0.0..=1.0,"Рваность краёв");s!(ui,edge_depth,0..=5,"Глубина краёв, px");let names=["Нет","Шум","Шахматная","Полосы","Трещины","Радиальная"];egui::ComboBox::from_id_salt("damage_mask").selected_text(names[p.mask_mode.min(5) as usize]).show_ui(ui,|ui|{for (i,name) in names.iter().enumerate(){change|=ui.selectable_value(&mut p.mask_mode,i as u8,*name).changed();}});s!(ui,mask_size,1..=32,"Ячейка маски, px");s!(ui,mask_density,0.0..=1.0,"Плотность маски");});
  ui.collapsing("Зоны разрушения",|ui|{ui.horizontal(|ui|{if ui.button("Все").clicked(){l.targets=[true;9];change=true}if ui.button("Снять все").clicked(){l.targets=[false;9];change=true}});for (j,n) in ZONES.iter().enumerate(){change|=ui.checkbox(&mut l.targets[j],*n).changed();}});}
