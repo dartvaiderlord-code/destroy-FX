@@ -82,8 +82,8 @@ jobs:
         run: |
           mv dist/windows/DestroyFX.exe Destroy-FX-Native-Windows-x64.exe
           mv dist/android/app-debug.apk Destroy-FX-Native-Android-arm64.apk
-          if gh release view v0.1.0-native --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload v0.1.0-native Destroy-FX-Native-Windows-x64.exe Destroy-FX-Native-Android-arm64.apk --clobber --repo "$GITHUB_REPOSITORY"
+          if gh release view v0.1.2-native --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload v0.1.2-native Destroy-FX-Native-Windows-x64.exe Destroy-FX-Native-Android-arm64.apk --clobber --repo "$GITHUB_REPOSITORY"
           else
-            gh release create v0.1.0-native Destroy-FX-Native-Windows-x64.exe Destroy-FX-Native-Android-arm64.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Destroy FX Native 0.1.0 alpha" --notes "First native Rust alpha: Windows x64 and Android ARM64, no WebView. Approximate rendering; not yet feature-identical to the HTML editor. Android APK uses debug signing."
+            gh release create v0.1.2-native Destroy-FX-Native-Windows-x64.exe Destroy-FX-Native-Android-arm64.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Destroy FX Native 0.1.2 alpha" --notes "Stage 3: bounded physics checkpoint cache, compact fragments, reusable frame buffers, inactive-layer skipping and adjustable preview FPS. Previous working native release preserved. Android APK uses debug signing."
           fi
