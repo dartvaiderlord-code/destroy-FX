@@ -117,7 +117,7 @@ fn jet_pos(s:&JetSample,t:f32,p:&Params,floor:f32)->[f32;2]{
  let age=(t-s.birth).max(0.);let g=p.gravity;
  let hit=if s.y>=floor&&s.vy>=0.{0.}else if g>0.001{((-s.vy+(s.vy*s.vy+2.*g*(floor-s.y).max(0.)).sqrt())/g).max(0.)}else if s.vy>0.{((floor-s.y)/s.vy).max(0.)}else{f32::INFINITY};
  let a=age.min(hit);
- [s.x+s.vx*a,(s.y+s.vy*a+g*0.5*a*a).min(floor)]
+ [s.x+s.vx*a,if age>=hit{floor}else{(s.y+s.vy*a+g*0.5*a*a).min(floor)}]
 }
 fn jet_segment(im:&mut RgbaImage,a:[f32;2],b:[f32;2],width:f32,col:Rgba<u8>){
  let d=(b[0]-a[0]).hypot(b[1]-a[1]);let n=d.ceil().clamp(1.,128.) as usize;
