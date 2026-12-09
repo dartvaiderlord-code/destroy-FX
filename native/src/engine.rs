@@ -47,10 +47,11 @@ fn pixelate(im:&mut RgbaImage,n:u32){let(w,h)=im.dimensions();let n=n.clamp(1,32
 struct Fragment{damaged:bool,pixels:Vec<(i16,i16,Rgba<u8>)>,cx:f32,cy:f32,vx:f32,vy:f32,spin:f32,r:f32,bounds:f32,track:Track}
 struct Particle{track:Track,size:f32,life:f32,keep:bool,color:[u8;3]}
 struct Flow{birth:f32,x:f32,y:f32,jitter:f32}
-struct Prepared{adjustment_before:bool,layer:Layer,source:RgbaImage,frags:Vec<Fragment>,particles:Vec<Particle>,flows:Vec<Flow>,has_damage:bool,left:f32,top:f32}
+struct Prepared{adjustment_before:bool,has_own:bool,layer:Layer,source:RgbaImage,frags:Vec<Fragment>,particles:Vec<Particle>,flows:Vec<Flow>,has_damage:bool,left:f32,top:f32}
+fn render_layer(l:&Layer)->Layer{Layer{name:l.name.clone(),kind:l.kind,enabled:l.enabled,sprite:l.sprite,fracture:l.fracture,effects:l.effects,pixel:l.pixel,color:l.color,opacity:l.opacity,targets:l.targets,own:None,params:l.params.clone()}}
 pub struct Engine{w:u32,h:u32,base:RgbaImage,layers:Vec<Prepared>,has_object:bool}
 impl Engine{
- pub fn new(p:&Project)->Result<Self>{p.validate()?;let base=p.source.decode()?;let mut prepared_base=base.clone();let mut seen_object=false;let mut layers=Vec::new();for l in &p.layers{if !l.enabled||l.opacity<=0.{continue}let s=l.own.as_ref().unwrap_or(&p.source);let adjustment_before=!seen_object&&l.kind==Kind::Chroma&&l.own.is_none();if adjustment_before&&l.enabled&&l.opacity>0.{chroma(&mut prepared_base,l);}if l.enabled&&l.opacity>0.&&(l.kind!=Kind::Chroma||l.own.is_some()){seen_object=true;}let im=if l.own.is_some(){s.decode()?}else{prepared_base.clone()};let k=(p.width as f32*0.68/im.width() as f32).min(p.height as f32*0.68/im.height() as f32)*l.params.scale;let w=(im.width() as f32*k).round().clamp(1.,p.width as f32) as u32;let h=(im.height() as f32*k).round().clamp(1.,p.height as f32) as u32;let mut im=image::imageops::resize(&im,w,h,FilterType::Nearest);let left=(p.width-w) as f32/2.;let top=(p.height-h) as f32/2.;if l.kind==Kind::Chroma{if l.own.is_some(){chroma(&mut im,l);}layers.push(Prepared{adjustment_before,layer:l.clone(),source:im,frags:Vec::new(),particles:Vec::new(),flows:Vec::new(),has_damage:false,left,top});continue}let mut rng=Rng(l.params.seed);let grid=((l.params.chunks as f32).sqrt().ceil() as u32).max(1);
+ pub fn new(p:&Project)->Result<Self>{p.validate()?;let base=p.source.decode()?;let mut prepared_base=base.clone();let mut seen_object=false;let mut layers=Vec::new();for l in &p.layers{if !l.enabled||l.opacity<=0.{continue}let s=l.own.as_ref().unwrap_or(&p.source);let has_own=l.own.is_some();let adjustment_before=!seen_object&&l.kind==Kind::Chroma&&l.own.is_none();if adjustment_before&&l.enabled&&l.opacity>0.{chroma(&mut prepared_base,l);}if l.enabled&&l.opacity>0.&&(l.kind!=Kind::Chroma||l.own.is_some()){seen_object=true;}let im=if l.own.is_some(){s.decode()?}else{prepared_base.clone()};let k=(p.width as f32*0.68/im.width() as f32).min(p.height as f32*0.68/im.height() as f32)*l.params.scale;let w=(im.width() as f32*k).round().clamp(1.,p.width as f32) as u32;let h=(im.height() as f32*k).round().clamp(1.,p.height as f32) as u32;let mut im=image::imageops::resize(&im,w,h,FilterType::Nearest);let left=(p.width-w) as f32/2.;let top=(p.height-h) as f32/2.;if l.kind==Kind::Chroma{if l.own.is_some(){chroma(&mut im,l);}layers.push(Prepared{adjustment_before,has_own,layer:render_layer(l),source:im,frags:Vec::new(),particles:Vec::new(),flows:Vec::new(),has_damage:false,left,top});continue}let mut rng=Rng(l.params.seed);let grid=((l.params.chunks as f32).sqrt().ceil() as u32).max(1);
  let mut bins=std::collections::BTreeMap::<(u8,u32,u32),Vec<(i16,i16,Rgba<u8>)>>::new();
  // Build fragment ownership in source pixels: deterministic irregular cells with per-zone boundaries.
  let sw=s.width;let sh=s.height;let mut owner=vec![(0u8,0u32,0u32);(sw*sh) as usize];
@@ -61,9 +62,9 @@ impl Engine{
  bins.entry(key).or_default().push((x as i16,y as i16,color));}
  let ox=p.width as f32*l.params.origin[0];let oy=p.height as f32*l.params.origin[1];let mut frags=Vec::new();for (key,mut pixels) in bins{let n=pixels.len() as f32;let cx=(pixels.iter().map(|q|q.0 as f32).sum::<f32>()/n).round();let cy=(pixels.iter().map(|q|q.1 as f32).sum::<f32>()/n).round();let world_x=cx+left;let world_y=cy+top;let a=(world_y-oy).atan2(world_x-ox)+(rng.f()-0.5)*0.8;let v=l.params.power*(0.5+rng.f()*0.8);let mut r=1_f32;let mut bounds=1_f32;for q in &mut pixels{q.0-=cx as i16;q.1-=cy as i16;r=r.max((q.1 as f32).abs());bounds=bounds.max((q.0 as f32).hypot(q.1 as f32));}let vx=a.cos()*v;let vy=a.sin()*v-v*0.6;let spin=(rng.f()-0.5)*l.params.spin;let track=Track::new(world_x,world_y,vx,vy,spin,l.params.gravity,l.params.bounce,l.params.drag,p.height as f32*0.9-r,l.params.duration*l.params.speed);frags.push(Fragment{damaged:key.1>0,pixels,cx:world_x,cy:world_y,vx,vy,spin,r,bounds,track});}
  let damaged:Vec<_>=frags.iter().filter(|f|f.damaged).collect();let has_damage=!damaged.is_empty();let mut particles=Vec::new();for (n,col,size,smoke,random) in [(l.params.particles,[170,165,155],l.params.particle_size,false,l.params.random_size),(l.params.liquid,l.params.color,l.params.liquid_size,false,l.params.liquid_random),(l.params.fire,[255,146,42],l.params.particle_size,false,l.params.random_size),(l.params.smoke,[112,112,118],l.params.particle_size*2.,true,l.params.random_size)]{if damaged.is_empty()||!l.effects{continue}for i in 0..n{let f=damaged[i as usize%damaged.len()];let a=rng.f()*std::f32::consts::TAU;let v=(0.2+rng.f())*l.params.power;let keep=rng.f()*100.>=l.params.disappear;let x=f.cx+(rng.f()-0.5)*f.r;let y=f.cy+(rng.f()-0.5)*f.r;let size=(size*(1.+(rng.f()*2.-1.)*random)).max(0.5);let life=0.6+rng.f()*2.5;let track=Track::new(x,y,a.cos()*v+f.vx*0.4,a.sin()*v-v*0.25+f.vy*0.4,0.,if smoke{-25.}else{l.params.gravity*0.7},l.params.bounce,l.params.drag,p.height as f32*0.9,if keep{l.params.duration*l.params.speed}else{life});particles.push(Particle{track,size,life,keep,color:col});}}
- let mut flows=Vec::new();if has_damage&&l.effects&&l.params.flow>0&&l.params.liquid>0{let mut rng=Rng(l.params.seed.wrapping_add(19));let n=(l.params.flow as f32*(l.params.duration*l.params.speed).min(4.)) as usize;for i in 0..n.min(800){let f=damaged[i%damaged.len()];let birth=i as f32/l.params.flow as f32;let (x,y,_)=f.track.at(birth);flows.push(Flow{birth,x,y,jitter:(rng.f()-0.5)*35.});}}layers.push(Prepared{adjustment_before,layer:l.clone(),source:im,frags,particles,flows,has_damage,left,top});}Ok(Self{w:p.width,h:p.height,base,layers,has_object:seen_object})}
+ let mut flows=Vec::new();if has_damage&&l.effects&&l.params.flow>0&&l.params.liquid>0{let mut rng=Rng(l.params.seed.wrapping_add(19));let n=(l.params.flow as f32*(l.params.duration*l.params.speed).min(4.)) as usize;for i in 0..n.min(800){let f=damaged[i%damaged.len()];let birth=i as f32/l.params.flow as f32;let (x,y,_)=f.track.at(birth);flows.push(Flow{birth,x,y,jitter:(rng.f()-0.5)*35.});}}layers.push(Prepared{adjustment_before,has_own,layer:render_layer(l),source:im,frags,particles,flows,has_damage,left,top});}Ok(Self{w:p.width,h:p.height,base,layers,has_object:seen_object})}
  pub fn frame(&self,time:f32)->RgbaImage{let mut out=RgbaImage::new(self.w,self.h);let mut scratch=RgbaImage::new(self.w,self.h);self.render_into(time,&mut out,&mut scratch);out}
- pub fn render_into(&self,time:f32,out:&mut RgbaImage,scratch:&mut RgbaImage){if out.dimensions()!=(self.w,self.h){*out=RgbaImage::new(self.w,self.h);}else{out.as_mut().fill(0);}let mut has=false;for a in &self.layers{let l=&a.layer;if !l.enabled||l.opacity<=0.{continue}let p=&l.params;if l.kind==Kind::Chroma{if a.adjustment_before&&self.has_object{continue}if l.own.is_some(){if l.sprite{overlay(out,&a.source,a.left as i32,a.top as i32,l.opacity);has=true;}}else{if !has&&l.sprite{draw_base(out,&self.base);has=true;}chroma(out,l);}continue}let t=((time-p.delay).max(0.)*p.speed).min(p.duration*p.speed);if scratch.dimensions()!=(self.w,self.h){*scratch=RgbaImage::new(self.w,self.h);}else{scratch.as_mut().fill(0);}let im=&mut *scratch;if t<=0.{if l.sprite{overlay(im,&a.source,a.left as i32,a.top as i32,1.)}}else{let floor=self.h as f32*0.9;if l.sprite{for f in &a.frags{let(x,y,rot)=f.track.at(t);let r=f.bounds;if x+r<0.||y+r<0.||x-r>=self.w as f32||y-r>=self.h as f32{continue}let(sn,cs)=rot.sin_cos();for &(dx,dy,c) in &f.pixels{let dx=dx as f32;let dy=dy as f32;put(im,(x+dx*cs-dy*sn).round() as i32,(y+dx*sn+dy*cs).round() as i32,c)}}}if l.effects{if p.shock>0.&&t<0.6&&a.has_damage{let radius=t*p.power*1.5;let alpha=((1.-t/0.6)*p.shock*110.).clamp(0.,255.) as u8;let n=(radius*6.28).ceil().max(12.) as usize;for i in 0..n{let a=i as f32/n as f32*std::f32::consts::TAU;put(im,(self.w as f32*p.origin[0]+a.cos()*radius).round() as i32,(self.h as f32*p.origin[1]+a.sin()*radius).round() as i32,Rgba([255,215,155,alpha]));}}for q in &a.particles{if !q.keep&&t>q.life{continue}let (x,y,_)=q.track.at(t);let alpha=if q.keep{255}else{((1.-t/q.life).clamp(0.,1.)*255.) as u8};disk(im,x,y,q.size,Rgba([q.color[0],q.color[1],q.color[2],alpha]));}if !a.flows.is_empty(){let start=a.flows.partition_point(|f|f.birth<t-1.5);for f in &a.flows[start..]{if f.birth>t{break}let age=t-f.birth;disk(im,f.x+f.jitter*age,(f.y+age*age*p.gravity*0.5).min(floor),p.liquid_size,Rgba([p.color[0],p.color[1],p.color[2],180]));}}}}if l.pixel&&p.pixel>1{pixelate(im,p.pixel)}overlay(out,im,0,0,l.opacity);has=true;}if !has&&self.layers.is_empty(){draw_base(out,&self.base)}}
+ pub fn render_into(&self,time:f32,out:&mut RgbaImage,scratch:&mut RgbaImage){if out.dimensions()!=(self.w,self.h){*out=RgbaImage::new(self.w,self.h);}else{out.as_mut().fill(0);}let mut has=false;for a in &self.layers{let l=&a.layer;if !l.enabled||l.opacity<=0.{continue}let p=&l.params;if l.kind==Kind::Chroma{if a.adjustment_before&&self.has_object{continue}if a.has_own{if l.sprite{overlay(out,&a.source,a.left as i32,a.top as i32,l.opacity);has=true;}}else{if !has&&l.sprite{draw_base(out,&self.base);has=true;}chroma(out,l);}continue}let t=((time-p.delay).max(0.)*p.speed).min(p.duration*p.speed);if scratch.dimensions()!=(self.w,self.h){*scratch=RgbaImage::new(self.w,self.h);}else{scratch.as_mut().fill(0);}let im=&mut *scratch;if t<=0.{if l.sprite{overlay(im,&a.source,a.left as i32,a.top as i32,1.)}}else{let floor=self.h as f32*0.9;if l.sprite{for f in &a.frags{let(x,y,rot)=f.track.at(t);let r=f.bounds;if x+r<0.||y+r<0.||x-r>=self.w as f32||y-r>=self.h as f32{continue}let(sn,cs)=rot.sin_cos();for &(dx,dy,c) in &f.pixels{let dx=dx as f32;let dy=dy as f32;put(im,(x+dx*cs-dy*sn).round() as i32,(y+dx*sn+dy*cs).round() as i32,c)}}}if l.effects{if p.shock>0.&&t<0.6&&a.has_damage{let radius=t*p.power*1.5;let alpha=((1.-t/0.6)*p.shock*110.).clamp(0.,255.) as u8;let n=(radius*6.28).ceil().max(12.) as usize;for i in 0..n{let a=i as f32/n as f32*std::f32::consts::TAU;put(im,(self.w as f32*p.origin[0]+a.cos()*radius).round() as i32,(self.h as f32*p.origin[1]+a.sin()*radius).round() as i32,Rgba([255,215,155,alpha]));}}for q in &a.particles{if !q.keep&&t>q.life{continue}let (x,y,_)=q.track.at(t);let alpha=if q.keep{255}else{((1.-t/q.life).clamp(0.,1.)*255.) as u8};disk(im,x,y,q.size,Rgba([q.color[0],q.color[1],q.color[2],alpha]));}if !a.flows.is_empty(){let start=a.flows.partition_point(|f|f.birth<t-1.5);for f in &a.flows[start..]{if f.birth>t{break}let age=t-f.birth;disk(im,f.x+f.jitter*age,(f.y+age*age*p.gravity*0.5).min(floor),p.liquid_size,Rgba([p.color[0],p.color[1],p.color[2],180]));}}}}if l.pixel&&p.pixel>1{pixelate(im,p.pixel)}overlay(out,im,0,0,l.opacity);has=true;}if !has&&self.layers.is_empty(){draw_base(out,&self.base)}}
 }
 fn hash(x:u32,y:u32,seed:u64)->f32{let mut n=seed^(x as u64).wrapping_mul(0x9E3779B185EBCA87)^(y as u64).wrapping_mul(0xC2B2AE3D27D4EB4F);n^=n>>33;n=n.wrapping_mul(0xff51afd7ed558ccd);n^=n>>33;((n>>40) as f32)/16777216.}
 fn cell(x:u32,y:u32,w:u32,h:u32,grid:u32,p:&Params)->(u32,u32){let fx=(x as f32+0.5)*grid as f32/w as f32;let fy=(y as f32+0.5)*grid as f32/h as f32;let ix=fx.floor() as i32;let iy=fy.floor() as i32;let noise=p.edge_noise;let jx=(hash(x,y,p.seed.wrapping_add(11))-0.5)*noise*0.5;let jy=(hash(x,y,p.seed.wrapping_add(12))-0.5)*noise*0.5;let mut best=f32::INFINITY;let mut out=(1,1);for cy in (iy-1).max(0)..=(iy+1).min(grid as i32-1){for cx in (ix-1).max(0)..=(ix+1).min(grid as i32-1){let dx=fx+jx-cx as f32-0.5-(hash(cx as u32,cy as u32,p.seed)-0.5)*noise;let dy=fy+jy-cy as f32-0.5-(hash(cx as u32,cy as u32,p.seed.wrapping_add(1))-0.5)*noise;let d=dx*dx+dy*dy;if d<best{best=d;out=(cx as u32+1,cy as u32+1);}}}out}
@@ -118,5 +119,45 @@ mod stage_two_tests {
   p.layers.swap(0,1);
   let after=Engine::new(&p).unwrap().frame(0.4);
   assert_ne!(before,after);
+ }
+}
+
+#[cfg(test)]
+mod performance_tests {
+ use super::*;
+ #[test]
+ fn checkpoints_match_fixed_step_reference() {
+  let track=Track::new(50.,35.,85.,-80.,5.,180.,0.45,0.25,220.,48.);
+  let mut reference=track.states[0];
+  for step in 0..=2880 {
+   if step%13==0 {
+    let (x,y,r)=track.at(step as f32/60.);
+    assert!((x-reference.x).abs()<0.01);
+    assert!((y-reference.y).abs()<0.01);
+    assert!((r-reference.rot).abs()<0.01);
+   }
+   track.step(&mut reference);
+  }
+  assert!(track.states.len()<=97);
+  let smoke=Track::new(30.,30.,70.,-20.,0.,-25.,0.45,0.25,220.,48.);
+  assert!(smoke.states.len()<=97);
+  assert!(smoke.at(48.).1.is_finite());
+ }
+ #[test]
+ fn reused_buffers_and_backward_seek_match() {
+  let mut p=Project::demo();p.width=128;p.height=96;
+  let mut off=Layer::new(Kind::Destroy);off.enabled=false;p.layers.push(off);
+  p.layers.push(Layer::new(Kind::Chroma));
+  let e=Engine::new(&p).unwrap();assert_eq!(e.layers.len(),2);
+  assert!(e.layers[1].frags.is_empty()&&e.layers[1].particles.is_empty());
+  let mut out=RgbaImage::new(128,96);let mut scratch=RgbaImage::new(128,96);
+  let ptr=out.as_raw().as_ptr();let scratch_ptr=scratch.as_raw().as_ptr();
+  for t in [0.,1.5,0.2,3.8,0.2]{e.render_into(t,&mut out,&mut scratch);assert_eq!(out,e.frame(t));assert_eq!(ptr,out.as_raw().as_ptr());assert_eq!(scratch_ptr,scratch.as_raw().as_ptr());}
+ }
+ #[test]
+ fn invisible_particles_do_not_allocate_tracks() {
+  let mut p=Project::demo();p.layers[0].effects=false;
+  let e=Engine::new(&p).unwrap();
+  assert!(e.layers[0].particles.is_empty()&&e.layers[0].flows.is_empty());
  }
 }
