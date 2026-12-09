@@ -2,7 +2,7 @@ use image::{Rgba, RgbaImage, imageops::FilterType};
 use serde::{Serialize, Deserialize};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::io::Cursor;
-use crate::particle_assets::TILES;
+use crate::particle_assets::{TILES,choose_variant};
 pub type Result<T> = std::result::Result<T, String>;
 pub const ZONES: [&str;9] = ["Без зоны","Голова","Туловище","Левая рука","Правая рука","Левая нога","Правая нога","Оружие","Шлем"];
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -44,10 +44,10 @@ fn rgb_hsl(c:&Rgba<u8>)->(f32,f32,f32){let r=c[0] as f32/255.;let g=c[1] as f32/
 fn hsl_rgb(h:f32,s:f32,l:f32)->[f32;3]{let h=h.rem_euclid(360.)/60.;let c=(1.-(2.*l-1.).abs())*s;let x=c*(1.-(h.rem_euclid(2.)-1.).abs());let a=if h<1.{[c,x,0.]}else if h<2.{[x,c,0.]}else if h<3.{[0.,c,x]}else if h<4.{[0.,x,c]}else if h<5.{[x,0.,c]}else{[c,0.,x]};let m=l-c/2.;a.map(|v|(v+m)*255.)}
 fn chroma(im:&mut RgbaImage,l:&Layer){let p=&l.params;if l.color{let offsets:&[f32]=match p.scheme{0=>&[0.,180.],1=>&[0.,30.,-30.],2=>&[0.,120.,240.],3=>&[0.,150.,210.],4=>&[0.,60.,180.,240.],5=>&[0.,90.,180.,270.],_=>&[0.]};for c in im.pixels_mut(){if c[3]==0{continue}let(h,s,v)=rgb_hsl(c);if s<0.03{continue}let slot=offsets.iter().min_by(|a,b|((h-**a+180.).rem_euclid(360.)-180.).abs().total_cmp(&((h-**b+180.).rem_euclid(360.)-180.).abs())).copied().unwrap_or(0.);let hh=if p.scheme==7{h+p.hue}else{p.hue+slot};let rgb=hsl_rgb(hh,(s*p.saturation).clamp(0.,1.),v);for k in 0..3{c[k]=(c[k] as f32+(rgb[k]-c[k] as f32)*p.strength*l.opacity).round() as u8;}}}if l.pixel&&p.pixel>1{pixelate(im,p.pixel);}}
 fn pixelate(im:&mut RgbaImage,n:u32){let(w,h)=im.dimensions();let n=n.clamp(1,32);for y in (0..h).step_by(n as usize){for x in (0..w).step_by(n as usize){let p=*im.get_pixel((x+n/2).min(w-1),(y+n/2).min(h-1));for yy in y..(y+n).min(h){for xx in x..(x+n).min(w){im.put_pixel(xx,yy,p)}}}}}
-struct Fragment{damaged:bool,texture:RgbaImage,offset:[i16;2],outlet:[f32;2],cx:f32,cy:f32,vx:f32,vy:f32,spin:f32,r:f32,bounds:f32,track:Track}
-struct Particle{track:Track,size:f32,life:f32,keep:bool,color:[u8;3],tile:usize,angle:f32,spin:f32}
+struct Fragment{zone:u8,damaged:bool,texture:RgbaImage,offset:[i16;2],outlet:[f32;2],cx:f32,cy:f32,vx:f32,vy:f32,spin:f32,r:f32,bounds:f32,track:Track}
+struct Particle{zone:u8,track:Track,size:f32,life:f32,keep:bool,color:[u8;3],tile:usize,angle:f32,spin:f32}
 struct Flow{fragment:usize,samples:Vec<JetSample>}
-struct JetSample{birth:f32,x:f32,y:f32,vx:f32,vy:f32}
+struct JetSample{birth:f32,x:f32,y:f32,vx:f32,vy:f32,width:f32,life:f32}
 struct Prepared{adjustment_before:bool,has_own:bool,layer:Layer,source:RgbaImage,frags:Vec<Fragment>,particles:Vec<Particle>,flows:Vec<Flow>,has_damage:bool,left:f32,top:f32}
 fn render_layer(l:&Layer)->Layer{Layer{name:l.name.clone(),kind:l.kind,enabled:l.enabled,sprite:l.sprite,fracture:l.fracture,effects:l.effects,pixel:l.pixel,color:l.color,opacity:l.opacity,targets:l.targets,own:None,params:l.params.clone()}}
 pub struct Engine{w:u32,h:u32,base:RgbaImage,layers:Vec<Prepared>,has_object:bool}
@@ -61,21 +61,22 @@ impl Engine{
  if key.1>0&&l.params.edge_depth>0{let mut depth=0;for d in 1..=l.params.edge_depth as i32{let boundary=[(-d,0),(d,0),(0,-d),(0,d)].iter().any(|&(dx,dy)|{let xx=sx as i32+dx;let yy=sy as i32+dy;if xx<0||yy<0||xx>=sw as i32||yy>=sh as i32{return false}let i=(yy as u32*sw+xx as u32) as usize;owner[i]!=key&&im.get_pixel(((xx as u32*w/sw).min(w-1)),((yy as u32*h/sh).min(h-1)))[3]>0});if boundary{depth=l.params.edge_depth+1-d as u32;break}}
  if depth>0{let mix=(depth as f32/(l.params.edge_depth+1) as f32)*0.7;let edge=if key.0==7||key.0==8{[155.,170.,180.]}else{[l.params.color[0] as f32,l.params.color[1] as f32,l.params.color[2] as f32]};for k in 0..3{color[k]=(color[k] as f32*(1.-mix)+edge[k]*mix).round() as u8;}}}
  bins.entry(key).or_default().push((x as i16,y as i16,color));}
- let ox=p.width as f32*l.params.origin[0];let oy=p.height as f32*l.params.origin[1];let mut frags=Vec::new();for (key,mut pixels) in bins{let n=pixels.len() as f32;let cx=(pixels.iter().map(|q|q.0 as f32).sum::<f32>()/n).round();let cy=(pixels.iter().map(|q|q.1 as f32).sum::<f32>()/n).round();let world_x=cx+left;let world_y=cy+top;let a=(world_y-oy).atan2(world_x-ox)+(rng.f()-0.5)*0.8;let v=l.params.power*(0.5+rng.f()*0.8);let mut r=1_f32;let mut bounds=1_f32;for q in &mut pixels{q.0-=cx as i16;q.1-=cy as i16;r=r.max((q.1 as f32).abs());bounds=bounds.max((q.0 as f32).hypot(q.1 as f32));}let min_x=pixels.iter().map(|q|q.0).min().unwrap_or(0);let min_y=pixels.iter().map(|q|q.1).min().unwrap_or(0);let max_x=pixels.iter().map(|q|q.0).max().unwrap_or(0);let max_y=pixels.iter().map(|q|q.1).max().unwrap_or(0);let mut texture=RgbaImage::new((max_x-min_x+1) as u32,(max_y-min_y+1) as u32);for &(x,y,c) in &pixels{texture.put_pixel((x-min_x) as u32,(y-min_y) as u32,c);}let outlet=pixels.iter().max_by_key(|q|q.1).map(|q|[q.0 as f32,q.1 as f32]).unwrap_or([0.,0.]);let vx=a.cos()*v;let vy=a.sin()*v-v*0.6;let spin=(rng.f()-0.5)*l.params.spin;let track=Track::new(world_x,world_y,vx,vy,spin,l.params.gravity,l.params.bounce,l.params.drag,p.height as f32*0.9-r,l.params.duration*l.params.speed);frags.push(Fragment{damaged:key.1>0,texture,offset:[min_x,min_y],outlet,cx:world_x,cy:world_y,vx,vy,spin,r,bounds,track});}
- let damaged:Vec<_>=frags.iter().filter(|f|f.damaged).collect();let has_damage=!damaged.is_empty();let mut particles=Vec::new();for (n,col,size,smoke,random,first,variants) in [(l.params.particles,[185,176,160],l.params.particle_size,false,l.params.random_size,0,5),(l.params.liquid,l.params.color,l.params.liquid_size,false,l.params.liquid_random,5,3),(l.params.fire,[255,146,42],l.params.particle_size,false,l.params.random_size,8,2),(l.params.smoke,[112,112,118],l.params.particle_size*2.,true,l.params.random_size,10,2)]{if damaged.is_empty()||!l.effects{continue}for i in 0..n{let f=damaged[i as usize%damaged.len()];let a=rng.f()*std::f32::consts::TAU;let v=(0.2+rng.f())*l.params.power;let keep=rng.f()*100.>=l.params.disappear;let x=f.cx+(rng.f()-0.5)*f.r;let y=f.cy+(rng.f()-0.5)*f.r;let size=(size*(1.+(rng.f()*2.-1.)*random)).max(0.5);let life=0.6+rng.f()*2.5;let track=Track::new(x,y,a.cos()*v+f.vx*0.4,a.sin()*v-v*0.25+f.vy*0.4,0.,if smoke{-25.}else{l.params.gravity*0.7},l.params.bounce,l.params.drag,p.height as f32*0.9,if keep{l.params.duration*l.params.speed}else{life});let tile=first+(rng.f()*variants as f32) as usize;let angle=rng.f()*std::f32::consts::TAU;let spin=(rng.f()-0.5)*8.;particles.push(Particle{track,size,life,keep,color:col,tile,angle,spin});}}
+ let ox=p.width as f32*l.params.origin[0];let oy=p.height as f32*l.params.origin[1];let mut frags=Vec::new();for (key,mut pixels) in bins{let n=pixels.len() as f32;let cx=(pixels.iter().map(|q|q.0 as f32).sum::<f32>()/n).round();let cy=(pixels.iter().map(|q|q.1 as f32).sum::<f32>()/n).round();let world_x=cx+left;let world_y=cy+top;let a=(world_y-oy).atan2(world_x-ox)+(rng.f()-0.5)*0.8;let v=l.params.power*(0.5+rng.f()*0.8);let mut r=1_f32;let mut bounds=1_f32;for q in &mut pixels{q.0-=cx as i16;q.1-=cy as i16;r=r.max((q.1 as f32).abs());bounds=bounds.max((q.0 as f32).hypot(q.1 as f32));}let min_x=pixels.iter().map(|q|q.0).min().unwrap_or(0);let min_y=pixels.iter().map(|q|q.1).min().unwrap_or(0);let max_x=pixels.iter().map(|q|q.0).max().unwrap_or(0);let max_y=pixels.iter().map(|q|q.1).max().unwrap_or(0);let mut texture=RgbaImage::new((max_x-min_x+1) as u32,(max_y-min_y+1) as u32);for &(x,y,c) in &pixels{texture.put_pixel((x-min_x) as u32,(y-min_y) as u32,c);}let outlet=pixels.iter().max_by_key(|q|q.1).map(|q|[q.0 as f32,q.1 as f32]).unwrap_or([0.,0.]);let vx=a.cos()*v;let vy=a.sin()*v-v*0.6;let spin=(rng.f()-0.5)*l.params.spin;let track=Track::new(world_x,world_y,vx,vy,spin,l.params.gravity,l.params.bounce,l.params.drag,p.height as f32*0.9-r,l.params.duration*l.params.speed);frags.push(Fragment{zone:key.0,damaged:key.1>0,texture,offset:[min_x,min_y],outlet,cx:world_x,cy:world_y,vx,vy,spin,r,bounds,track});}
+ let damaged:Vec<_>=frags.iter().filter(|f|f.damaged).collect();let has_damage=!damaged.is_empty();let organic:Vec<_>=damaged.iter().copied().filter(|f|f.zone<7).collect();let mut particles=Vec::new();for (n,col,size,smoke,random,first,variants) in [(l.params.particles,[185,176,160],l.params.particle_size,false,l.params.random_size,0,5),(l.params.liquid,l.params.color,l.params.liquid_size,false,l.params.liquid_random,5,3),(l.params.fire,[255,146,42],l.params.particle_size,false,l.params.random_size,8,2),(l.params.smoke,[112,112,118],l.params.particle_size*2.,true,l.params.random_size,10,2)]{if damaged.is_empty()||!l.effects{continue}let sources=if first==5{&organic}else{&damaged};if sources.is_empty(){continue}for i in 0..n{let f=sources[i as usize%sources.len()];let a=rng.f()*std::f32::consts::TAU;let v=(0.2+rng.f())*l.params.power;let keep=rng.f()*100.>=l.params.disappear;let x=f.cx+(rng.f()-0.5)*f.r;let y=f.cy+(rng.f()-0.5)*f.r;let size=(size*(1.+(rng.f()*2.-1.)*random)).max(0.5);let life=0.6+rng.f()*2.5;let track=Track::new(x,y,a.cos()*v+f.vx*0.4,a.sin()*v-v*0.25+f.vy*0.4,0.,if smoke{-25.}else{l.params.gravity*0.7},l.params.bounce,l.params.drag,p.height as f32*0.9,if keep{l.params.duration*l.params.speed}else{life});let (tile,color,size)=if first==0{let a=choose_variant(f.zone,rng.f());(a.tile,a.color,(size*a.size).max(1.5))}else{(first+(rng.f()*variants as f32) as usize,col,size)};let angle=rng.f()*std::f32::consts::TAU;let spin=(rng.f()-0.5)*8.;particles.push(Particle{zone:f.zone,track,size,life,keep,color,tile,angle,spin});}}
  let mut flows=Vec::new();
- if has_damage&&l.effects&&l.params.flow>0&&l.params.liquid>0&&l.params.stream_duration>0.{
+ if !organic.is_empty()&&l.effects&&l.params.flow>0&&l.params.liquid>0&&l.params.stream_duration>0.{
   let mut rng=Rng(l.params.seed.wrapping_add(19));let emitters=((l.params.flow+19)/20).clamp(1,10) as usize;
   let end=(l.params.duration*l.params.speed).min(l.params.stream_duration);
-  for i in 0..emitters.min(damaged.len()){
-   let f=damaged[i*damaged.len()/emitters.min(damaged.len())];let fragment=frags.iter().position(|v|std::ptr::eq(v,f)).unwrap_or(0);let mut samples=Vec::new();
-   let dir=(rng.f()-0.5)*0.9;let speed=l.params.stream_speed*(0.8+rng.f()*0.4);
-   for j in 0..=((end*36.).ceil() as usize){
-    let birth=(j as f32/36.).min(end);let (x,y,rot)=f.track.at(birth);let (sn,cs)=rot.sin_cos();
+  for i in 0..emitters.min(organic.len()){
+   let f=organic[i*organic.len()/emitters.min(organic.len())];let fragment=frags.iter().position(|v|std::ptr::eq(v,f)).unwrap_or(0);let mut samples=Vec::new();
+   let dir=(rng.f()-0.5)*0.65;let speed=l.params.stream_speed*(0.9+rng.f()*0.2);
+   for j in 0..=((end*90.).floor() as usize){
+    let birth=j as f32/90.;let (x,y,rot)=f.track.at(birth);let (sn,cs)=rot.sin_cos();
     let (px,py,_)=f.track.at((birth-1./60.).max(0.));
     let vx=if birth>1./60.{(x-px)*60.}else{f.vx};let vy=if birth>1./60.{(y-py)*60.}else{f.vy};
-    let angle=rot+std::f32::consts::FRAC_PI_2+dir;
-    samples.push(JetSample{birth,x:x+f.outlet[0]*cs-f.outlet[1]*sn,y:y+f.outlet[0]*sn+f.outlet[1]*cs,vx:vx+angle.cos()*speed,vy:vy+angle.sin()*speed});
+    let angle=rot+std::f32::consts::FRAC_PI_2+dir+(rng.f()-0.5)*0.14;let pulse=1.+0.10*(birth*19.+i as f32).sin();let speed=speed*pulse;let width=l.params.stream_width*(0.85+rng.f()*0.3);let life=0.48+rng.f()*0.3;
+    // The outlet supplies an initial world-space position and velocity only.
+    samples.push(JetSample{birth,x:x+f.outlet[0]*cs-f.outlet[1]*sn,y:y+f.outlet[0]*sn+f.outlet[1]*cs,vx:vx*0.65+angle.cos()*speed,vy:vy*0.65+angle.sin()*speed,width,life});
    }
    flows.push(Flow{fragment,samples});
   }
@@ -110,27 +111,45 @@ fn stamp_asset(im:&mut RgbaImage,id:usize,x:f32,y:f32,size:f32,rot:f32,color:[u8
  put(im,x.round() as i32+xx,y.round() as i32+yy,Rgba([c[0],c[1],c[2],alpha]));
  }}
 }
-fn jet_pos(s:&JetSample,t:f32,p:&Params,floor:f32)->[f32;2]{let a=(t-s.birth).max(0.);[s.x+s.vx*a,(s.y+s.vy*a+p.gravity*0.5*a*a).min(floor)]}
+// Ballistic packets are independent of fragment rotation after birth.
+// Stop at the floor rather than flattening every old packet into a moving line.
+fn jet_pos(s:&JetSample,t:f32,p:&Params,floor:f32)->[f32;2]{
+ let age=(t-s.birth).max(0.);let g=p.gravity;
+ let hit=if s.y>=floor&&s.vy>=0.{0.}else if g>0.001{((-s.vy+(s.vy*s.vy+2.*g*(floor-s.y).max(0.)).sqrt())/g).max(0.)}else if s.vy>0.{((floor-s.y)/s.vy).max(0.)}else{f32::INFINITY};
+ let a=age.min(hit);
+ [s.x+s.vx*a,(s.y+s.vy*a+g*0.5*a*a).min(floor)]
+}
 fn jet_segment(im:&mut RgbaImage,a:[f32;2],b:[f32;2],width:f32,col:Rgba<u8>){
- let d=(b[0]-a[0]).hypot(b[1]-a[1]);let n=d.ceil().clamp(1.,2048.) as usize;
+ let d=(b[0]-a[0]).hypot(b[1]-a[1]);let n=d.ceil().clamp(1.,128.) as usize;
+ let r=((width-1.).max(0.)*0.5).round().clamp(0.,4.) as i32;
  for i in 0..=n{let k=i as f32/n as f32;let x=a[0]+(b[0]-a[0])*k;let y=a[1]+(b[1]-a[1])*k;
- // Square pixel brush deliberately preserves the pixel-art silhouette.
- let r=(width*0.5).round().clamp(0.,4.) as i32;
- for yy in -r..=r{for xx in -r..=r{put(im,x.round() as i32+xx,y.round() as i32+yy,col);}}
- }
+ for yy in -r..=r{for xx in -r..=r{put(im,x.round() as i32+xx,y.round() as i32+yy,col);}}}
 }
 fn draw_jet(im:&mut RgbaImage,f:&Flow,fragment:&Fragment,t:f32,p:&Params,floor:f32){
  let start=f.samples.partition_point(|s|s.birth<t-0.8);
  let end=f.samples.partition_point(|s|s.birth<=t);
- if start>=end{return}
- let mut previous=None;
- for s in &f.samples[start..end]{let pos=jet_pos(s,t,p,floor);let age=t-s.birth;let width=p.stream_width*(1.-age/1.1).clamp(0.25,1.);
+ let mut prev:Option<([f32;2],f32,f32)>=None;
  let col=Rgba([p.color[0],p.color[1],p.color[2],255]);
- if let Some(last)=previous{jet_segment(im,last,pos,width,col);}
- previous=Some(pos);
+ for s in &f.samples[start..end]{
+  let age=t-s.birth;if age>s.life{prev=None;continue}
+  let pos=jet_pos(s,t,p,floor);let width=s.width*(1.-age/s.life).clamp(0.25,1.);
+  // Draw only a short segment of the packet's own trajectory.
+  let tail=jet_pos(s,(t-0.016).max(s.birth),p,floor);
+  jet_segment(im,tail,pos,width,col);
+  // Only coherent young neighbors form a connected stream. An older or
+  // separated packet becomes an independent droplet, never a long chord.
+  if let Some((last,last_birth,last_width))=prev{
+   let gap=(pos[0]-last[0]).hypot(pos[1]-last[1]);
+   if age<0.24&&s.birth-last_birth<0.018&&gap<(width+last_width+4.).min(12.){jet_segment(im,last,pos,(width+last_width)*0.5,col);}
+  }
+  prev=Some((pos,s.birth,width));
  }
- // Connect the newest sample to the current moving outlet while emission is active.
- if let Some(last)=previous{if t<=p.stream_duration&&t<=fragment.track.end{let (x,y,rot)=fragment.track.at(t);let (sn,cs)=rot.sin_cos();let outlet=[x+fragment.outlet[0]*cs-fragment.outlet[1]*sn,y+fragment.outlet[0]*sn+fragment.outlet[1]*cs];jet_segment(im,last,outlet,p.stream_width,Rgba([p.color[0],p.color[1],p.color[2],255]));}}
+ if t<=p.stream_duration&&t<=fragment.track.end{
+  let (x,y,rot)=fragment.track.at(t);let (sn,cs)=rot.sin_cos();
+  let outlet=[x+fragment.outlet[0]*cs-fragment.outlet[1]*sn,y+fragment.outlet[0]*sn+fragment.outlet[1]*cs];
+  jet_segment(im,outlet,outlet,p.stream_width,col);
+  if let Some((last,birth,width))=prev{let gap=(last[0]-outlet[0]).hypot(last[1]-outlet[1]);if t-birth<0.018&&gap<(width+p.stream_width+4.).min(12.){jet_segment(im,last,outlet,p.stream_width,col);}}
+ }
 }
 
 fn hash(x:u32,y:u32,seed:u64)->f32{let mut n=seed^(x as u64).wrapping_mul(0x9E3779B185EBCA87)^(y as u64).wrapping_mul(0xC2B2AE3D27D4EB4F);n^=n>>33;n=n.wrapping_mul(0xff51afd7ed558ccd);n^=n>>33;((n>>40) as f32)/16777216.}
@@ -256,5 +275,21 @@ mod sprite_render_tests {
   assert!(x>=0&&y>=0&&x<192&&y<192);
   assert_eq!(im.get_pixel(x as u32,y as u32)[3],255);
   assert!(im.pixels().filter(|p|p[3]>0).count()>12);
+ }
+}
+
+#[cfg(test)]mod zone_jet_tests{
+ use super::*;
+ #[test]fn emission_uses_zone_specific_atlas(){
+  let mut p=Project::demo();p.width=128;p.height=128;p.layers[0].params.particles=240;
+  let e=Engine::new(&p).unwrap();let particles=&e.layers[0].particles;
+  for zone in 1..=6{let choices:Vec<_>=particles.iter().filter(|q|q.zone==zone&&(q.tile<5||q.tile>=12)).collect();assert!(!choices.is_empty());assert!(choices.iter().all(|q|crate::particle_assets::zone_variants(zone).iter().any(|a|a.tile==q.tile)));}
+  p.layers[0].targets=[false;9];p.layers[0].targets[1]=true;
+  let e=Engine::new(&p).unwrap();assert!(e.layers[0].particles.iter().all(|q|q.zone==1));
+ }
+ #[test]fn jet_packet_is_independent_and_stops_at_floor(){
+  let p=Params::default();let s=JetSample{birth:0.,x:20.,y:20.,vx:50.,vy:100.,width:2.,life:1.};
+  let a=jet_pos(&s,0.2,&p,40.);let b=jet_pos(&s,0.6,&p,40.);assert_eq!(a,b);assert_eq!(a[1],40.);
+  let c=jet_pos(&s,0.02,&p,40.);assert!(c[0]>20.&&c[1]>20.&&c[1]<40.);
  }
 }
