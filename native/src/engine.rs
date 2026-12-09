@@ -98,7 +98,7 @@ fn draw_fragment_tinted(im:&mut RgbaImage,f:&Fragment,x:f32,y:f32,rot:f32,opacit
  for yy in y0..=y1{for xx in x0..=x1{let dx=xx as f32-x;let dy=yy as f32-y;
  let u=(dx*cs+dy*sn).round() as i32-f.offset[0] as i32;
  let v=(-dx*sn+dy*cs).round() as i32-f.offset[1] as i32;
- if u>=0&&v>=0&&u<f.texture.width() as i32&&v<f.texture.height() as i32{let mut p=*f.texture.get_pixel(u as u32,v as u32);if p[3]>0{if char_amount>0.{for(k,d)in [33.,28.,27.].iter().enumerate(){p[k]=(p[k] as f32*(1.-char_amount)+d*char_amount) as u8;}}blend(im.get_pixel_mut(xx as u32,yy as u32),p,opacity);}}
+ if u>=0&&v>=0&&u<f.texture.width() as i32&&v<f.texture.height() as i32{let mut p=*f.texture.get_pixel(u as u32,v as u32);if p[3]>0{if char_amount>0.{for(k,d)in [33.,28.,27.].iter().enumerate(){p[k]=(p[k] as f32*(1.-char_amount)+*d*char_amount) as u8;}}blend(im.get_pixel_mut(xx as u32,yy as u32),p,opacity);}}
  }}
 }
 fn stamp_asset(im:&mut RgbaImage,id:usize,x:f32,y:f32,size:f32,rot:f32,color:[u8;3],alpha:u8){
