@@ -40,14 +40,13 @@ impl Project{
 #[derive(Clone)]struct Rng(u64);impl Rng{fn f(&mut self)->f32{self.0=self.0.wrapping_mul(6364136223846793005).wrapping_add(1);((self.0>>40) as f32)/16777216.}}
 fn blend(dst:&mut Rgba<u8>,src:Rgba<u8>,opacity:f32){if src[3]==0||opacity<=0.{return}if src[3]==255&&opacity==1.{*dst=src;return}if dst[3]==0{*dst=src;dst[3]=(src[3] as f32*opacity).round() as u8;return}let a=src[3] as f32/255.*opacity;let b=dst[3] as f32/255.;let out=a+b*(1.-a);if out<=0.{return}for k in 0..3{dst[k]=((src[k] as f32*a+dst[k] as f32*b*(1.-a))/out).round() as u8;}dst[3]=(out*255.).round() as u8;}
 fn put(im:&mut RgbaImage,x:i32,y:i32,p:Rgba<u8>){if x>=0&&y>=0&&x<im.width() as i32&&y<im.height() as i32{blend(im.get_pixel_mut(x as u32,y as u32),p,1.);}}
-fn disk(im:&mut RgbaImage,x:f32,y:f32,r:f32,c:Rgba<u8>){if c[3]==0{return}let r=r.clamp(0.5,18.);let n=r.ceil() as i32;let x=x.round() as i32;let y=y.round() as i32;let w=im.width() as i32;let h=im.height() as i32;if x< -n||x>=w+n||y< -n||y>=h+n{return}for dy in (-n).max(-y)..=n.min(h-1-y){let span=(r*r-(dy*dy) as f32).sqrt().floor() as i32;if (dy*dy) as f32>r*r{continue}for dx in (-span).max(-x)..=span.min(w-1-x){blend(im.get_pixel_mut((x+dx) as u32,(y+dy) as u32),c,1.);}}}
 fn rgb_hsl(c:&Rgba<u8>)->(f32,f32,f32){let r=c[0] as f32/255.;let g=c[1] as f32/255.;let b=c[2] as f32/255.;let hi=r.max(g).max(b);let lo=r.min(g).min(b);let d=hi-lo;let l=(hi+lo)/2.;if d<1e-5{return (0.,0.,l)}let h=if hi==r{((g-b)/d).rem_euclid(6.)}else if hi==g{(b-r)/d+2.}else{(r-g)/d+4.};(h*60.,d/(1.-(2.*l-1.).abs()).max(0.0001),l)}
 fn hsl_rgb(h:f32,s:f32,l:f32)->[f32;3]{let h=h.rem_euclid(360.)/60.;let c=(1.-(2.*l-1.).abs())*s;let x=c*(1.-(h.rem_euclid(2.)-1.).abs());let a=if h<1.{[c,x,0.]}else if h<2.{[x,c,0.]}else if h<3.{[0.,c,x]}else if h<4.{[0.,x,c]}else if h<5.{[x,0.,c]}else{[c,0.,x]};let m=l-c/2.;a.map(|v|(v+m)*255.)}
 fn chroma(im:&mut RgbaImage,l:&Layer){let p=&l.params;if l.color{let offsets:&[f32]=match p.scheme{0=>&[0.,180.],1=>&[0.,30.,-30.],2=>&[0.,120.,240.],3=>&[0.,150.,210.],4=>&[0.,60.,180.,240.],5=>&[0.,90.,180.,270.],_=>&[0.]};for c in im.pixels_mut(){if c[3]==0{continue}let(h,s,v)=rgb_hsl(c);if s<0.03{continue}let slot=offsets.iter().min_by(|a,b|((h-**a+180.).rem_euclid(360.)-180.).abs().total_cmp(&((h-**b+180.).rem_euclid(360.)-180.).abs())).copied().unwrap_or(0.);let hh=if p.scheme==7{h+p.hue}else{p.hue+slot};let rgb=hsl_rgb(hh,(s*p.saturation).clamp(0.,1.),v);for k in 0..3{c[k]=(c[k] as f32+(rgb[k]-c[k] as f32)*p.strength*l.opacity).round() as u8;}}}if l.pixel&&p.pixel>1{pixelate(im,p.pixel);}}
 fn pixelate(im:&mut RgbaImage,n:u32){let(w,h)=im.dimensions();let n=n.clamp(1,32);for y in (0..h).step_by(n as usize){for x in (0..w).step_by(n as usize){let p=*im.get_pixel((x+n/2).min(w-1),(y+n/2).min(h-1));for yy in y..(y+n).min(h){for xx in x..(x+n).min(w){im.put_pixel(xx,yy,p)}}}}}
 struct Fragment{damaged:bool,texture:RgbaImage,offset:[i16;2],outlet:[f32;2],cx:f32,cy:f32,vx:f32,vy:f32,spin:f32,r:f32,bounds:f32,track:Track}
 struct Particle{track:Track,size:f32,life:f32,keep:bool,color:[u8;3],tile:usize,angle:f32,spin:f32}
-struct Flow{samples:Vec<JetSample>}
+struct Flow{fragment:usize,samples:Vec<JetSample>}
 struct JetSample{birth:f32,x:f32,y:f32,vx:f32,vy:f32}
 struct Prepared{adjustment_before:bool,has_own:bool,layer:Layer,source:RgbaImage,frags:Vec<Fragment>,particles:Vec<Particle>,flows:Vec<Flow>,has_damage:bool,left:f32,top:f32}
 fn render_layer(l:&Layer)->Layer{Layer{name:l.name.clone(),kind:l.kind,enabled:l.enabled,sprite:l.sprite,fracture:l.fracture,effects:l.effects,pixel:l.pixel,color:l.color,opacity:l.opacity,targets:l.targets,own:None,params:l.params.clone()}}
@@ -69,7 +68,7 @@ impl Engine{
   let mut rng=Rng(l.params.seed.wrapping_add(19));let emitters=((l.params.flow+19)/20).clamp(1,10) as usize;
   let end=(l.params.duration*l.params.speed).min(l.params.stream_duration);
   for i in 0..emitters.min(damaged.len()){
-   let f=damaged[i*damaged.len()/emitters.min(damaged.len())];let mut samples=Vec::new();
+   let f=damaged[i*damaged.len()/emitters.min(damaged.len())];let fragment=frags.iter().position(|v|std::ptr::eq(v,f)).unwrap_or(0);let mut samples=Vec::new();
    let dir=(rng.f()-0.5)*0.9;let speed=l.params.stream_speed*(0.8+rng.f()*0.4);
    for j in 0..=((end*36.).ceil() as usize){
     let birth=(j as f32/36.).min(end);let (x,y,rot)=f.track.at(birth);let (sn,cs)=rot.sin_cos();
@@ -78,12 +77,12 @@ impl Engine{
     let angle=rot+std::f32::consts::FRAC_PI_2+dir;
     samples.push(JetSample{birth,x:x+f.outlet[0]*cs-f.outlet[1]*sn,y:y+f.outlet[0]*sn+f.outlet[1]*cs,vx:vx+angle.cos()*speed,vy:vy+angle.sin()*speed});
    }
-   flows.push(Flow{samples});
+   flows.push(Flow{fragment,samples});
   }
  }
  layers.push(Prepared{adjustment_before,has_own,layer:render_layer(l),source:im,frags,particles,flows,has_damage,left,top});}Ok(Self{w:p.width,h:p.height,base,layers,has_object:seen_object})}
  pub fn frame(&self,time:f32)->RgbaImage{let mut out=RgbaImage::new(self.w,self.h);let mut scratch=RgbaImage::new(self.w,self.h);self.render_into(time,&mut out,&mut scratch);out}
- pub fn render_into(&self,time:f32,out:&mut RgbaImage,scratch:&mut RgbaImage){if out.dimensions()!=(self.w,self.h){*out=RgbaImage::new(self.w,self.h);}else{out.as_mut().fill(0);}let mut has=false;for a in &self.layers{let l=&a.layer;if !l.enabled||l.opacity<=0.{continue}let p=&l.params;if l.kind==Kind::Chroma{if a.adjustment_before&&self.has_object{continue}if a.has_own{if l.sprite{overlay(out,&a.source,a.left as i32,a.top as i32,l.opacity);has=true;}}else{if !has&&l.sprite{draw_base(out,&self.base);has=true;}chroma(out,l);}continue}let t=((time-p.delay).max(0.)*p.speed).min(p.duration*p.speed);if scratch.dimensions()!=(self.w,self.h){*scratch=RgbaImage::new(self.w,self.h);}else{scratch.as_mut().fill(0);}let im=&mut *scratch;if t<=0.{if l.sprite{overlay(im,&a.source,a.left as i32,a.top as i32,1.)}}else{let floor=self.h as f32*0.9;if l.sprite{for f in &a.frags{let(x,y,rot)=f.track.at(t);let r=f.bounds;if x+r<0.||y+r<0.||x-r>=self.w as f32||y-r>=self.h as f32{continue}draw_fragment(im,f,x,y,rot);}}if l.effects{if p.shock>0.&&t<0.6&&a.has_damage{let radius=t*p.power*1.5;let alpha=((1.-t/0.6)*p.shock*110.).clamp(0.,255.) as u8;let n=(radius*6.28).ceil().max(12.) as usize;for i in 0..n{let a=i as f32/n as f32*std::f32::consts::TAU;put(im,(self.w as f32*p.origin[0]+a.cos()*radius).round() as i32,(self.h as f32*p.origin[1]+a.sin()*radius).round() as i32,Rgba([255,215,155,alpha]));}}for q in &a.particles{if !q.keep&&t>q.life{continue}let (x,y,_)=q.track.at(t);let alpha=if q.keep{255}else{((1.-t/q.life).clamp(0.,1.)*255.) as u8};stamp_asset(im,q.tile,x,y,q.size,q.angle+q.spin*t,q.color,alpha);}for f in &a.flows{draw_jet(im,f,t,p,floor);}}}if l.pixel&&p.pixel>1{pixelate(im,p.pixel)}overlay(out,im,0,0,l.opacity);has=true;}if !has&&self.layers.is_empty(){draw_base(out,&self.base)}}
+ pub fn render_into(&self,time:f32,out:&mut RgbaImage,scratch:&mut RgbaImage){if out.dimensions()!=(self.w,self.h){*out=RgbaImage::new(self.w,self.h);}else{out.as_mut().fill(0);}let mut has=false;for a in &self.layers{let l=&a.layer;if !l.enabled||l.opacity<=0.{continue}let p=&l.params;if l.kind==Kind::Chroma{if a.adjustment_before&&self.has_object{continue}if a.has_own{if l.sprite{overlay(out,&a.source,a.left as i32,a.top as i32,l.opacity);has=true;}}else{if !has&&l.sprite{draw_base(out,&self.base);has=true;}chroma(out,l);}continue}let t=((time-p.delay).max(0.)*p.speed).min(p.duration*p.speed);if scratch.dimensions()!=(self.w,self.h){*scratch=RgbaImage::new(self.w,self.h);}else{scratch.as_mut().fill(0);}let im=&mut *scratch;if t<=0.{if l.sprite{overlay(im,&a.source,a.left as i32,a.top as i32,1.)}}else{let floor=self.h as f32*0.9;if l.sprite{for f in &a.frags{let(x,y,rot)=f.track.at(t);let r=f.bounds;if x+r<0.||y+r<0.||x-r>=self.w as f32||y-r>=self.h as f32{continue}draw_fragment(im,f,x,y,rot);}}if l.effects{if p.shock>0.&&t<0.6&&a.has_damage{let radius=t*p.power*1.5;let alpha=((1.-t/0.6)*p.shock*110.).clamp(0.,255.) as u8;let n=(radius*6.28).ceil().max(12.) as usize;for i in 0..n{let a=i as f32/n as f32*std::f32::consts::TAU;put(im,(self.w as f32*p.origin[0]+a.cos()*radius).round() as i32,(self.h as f32*p.origin[1]+a.sin()*radius).round() as i32,Rgba([255,215,155,alpha]));}}for q in &a.particles{if !q.keep&&t>q.life{continue}let (x,y,_)=q.track.at(t);let alpha=if q.keep{255}else{((1.-t/q.life).clamp(0.,1.)*255.) as u8};stamp_asset(im,q.tile,x,y,q.size,q.angle+q.spin*t,q.color,alpha);}for f in &a.flows{draw_jet(im,f,&a.frags[f.fragment],t,p,floor);}}}if l.pixel&&p.pixel>1{pixelate(im,p.pixel)}overlay(out,im,0,0,l.opacity);has=true;}if !has&&self.layers.is_empty(){draw_base(out,&self.base)}}
 }
 
 // Inverse-map every destination pixel into the fragment texture. Forward
@@ -120,7 +119,7 @@ fn jet_segment(im:&mut RgbaImage,a:[f32;2],b:[f32;2],width:f32,col:Rgba<u8>){
  for yy in -r..=r{for xx in -r..=r{put(im,x.round() as i32+xx,y.round() as i32+yy,col);}}
  }
 }
-fn draw_jet(im:&mut RgbaImage,f:&Flow,t:f32,p:&Params,floor:f32){
+fn draw_jet(im:&mut RgbaImage,f:&Flow,fragment:&Fragment,t:f32,p:&Params,floor:f32){
  let start=f.samples.partition_point(|s|s.birth<t-0.8);
  let end=f.samples.partition_point(|s|s.birth<=t);
  if start>=end{return}
@@ -131,7 +130,7 @@ fn draw_jet(im:&mut RgbaImage,f:&Flow,t:f32,p:&Params,floor:f32){
  previous=Some(pos);
  }
  // Connect the newest sample to the current moving outlet while emission is active.
- if let Some(last)=previous{let s=&f.samples[end-1];if t-s.birth<1./36.+0.001{jet_segment(im,last,[s.x,s.y],p.stream_width,Rgba([p.color[0],p.color[1],p.color[2],255]));}}
+ if let Some(last)=previous{if t<=p.stream_duration&&t<=fragment.track.end{let (x,y,rot)=fragment.track.at(t);let (sn,cs)=rot.sin_cos();let outlet=[x+fragment.outlet[0]*cs-fragment.outlet[1]*sn,y+fragment.outlet[0]*sn+fragment.outlet[1]*cs];jet_segment(im,last,outlet,p.stream_width,Rgba([p.color[0],p.color[1],p.color[2],255]));}}
 }
 
 fn hash(x:u32,y:u32,seed:u64)->f32{let mut n=seed^(x as u64).wrapping_mul(0x9E3779B185EBCA87)^(y as u64).wrapping_mul(0xC2B2AE3D27D4EB4F);n^=n>>33;n=n.wrapping_mul(0xff51afd7ed558ccd);n^=n>>33;((n>>40) as f32)/16777216.}
@@ -227,5 +226,35 @@ mod performance_tests {
   let mut p=Project::demo();p.layers[0].effects=false;
   let e=Engine::new(&p).unwrap();
   assert!(e.layers[0].particles.is_empty()&&e.layers[0].flows.is_empty());
+ }
+}
+
+#[cfg(test)]
+mod sprite_render_tests {
+ use super::*;
+ #[test] fn rotated_texture_has_no_sampling_holes(){
+  let mut p=Project::demo();p.width=128;p.height=128;
+  p.source=Sprite::from_image(RgbaImage::from_pixel(24,24,Rgba([100,130,160,255]))).unwrap();
+  p.layers[0].fracture=false;
+  let e=Engine::new(&p).unwrap();let f=&e.layers[0].frags[0];
+  let mut out=RgbaImage::new(128,128);draw_fragment(&mut out,f,64.,64.,0.42);
+  for y in 45..83{for x in 45..83{assert_eq!(out.get_pixel(x,y)[3],255,"hole at {x},{y}");}}
+ }
+ #[test] fn asset_atlas_has_multiple_shades_and_silhouettes(){
+  for tile in TILES {assert!(tile.iter().all(|row|row.len()==tile[0].len()));assert!(tile.iter().any(|row|row.contains('0')));assert!(tile.iter().any(|row|row.contains('3')));}
+  let mut im=RgbaImage::new(64,64);stamp_asset(&mut im,2,32.,32.,12.,0.3,[180,160,130],255);
+  let shades:std::collections::BTreeSet<_>=im.pixels().filter(|p|p[3]>0).map(|p|p[0]).collect();assert!(shades.len()>=3);
+ }
+ #[test] fn streams_are_continuous_and_attached(){
+  let mut p=Project::demo();p.width=192;p.height=192;
+  let l=&mut p.layers[0];l.sprite=false;l.params.particles=0;l.params.liquid=1;l.params.fire=0;l.params.smoke=0;l.params.shock=0.;l.params.flow=80;l.params.stream_duration=2.;
+  let e=Engine::new(&p).unwrap();let a=&e.layers[0];assert!(!a.flows.is_empty());
+  let f=&a.flows[0];let t=0.25;let mut im=RgbaImage::new(192,192);
+  draw_jet(&mut im,f,&a.frags[f.fragment],t,&p.layers[0].params,172.);
+  let (x,y,rot)=a.frags[f.fragment].track.at(t);let (sn,cs)=rot.sin_cos();let o=a.frags[f.fragment].outlet;
+  let x=(x+o[0]*cs-o[1]*sn).round() as i32;let y=(y+o[0]*sn+o[1]*cs).round() as i32;
+  assert!(x>=0&&y>=0&&x<192&&y<192);
+  assert_eq!(im.get_pixel(x as u32,y as u32)[3],255);
+  assert!(im.pixels().filter(|p|p[3]>0).count()>12);
  }
 }
